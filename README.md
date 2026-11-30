@@ -151,6 +151,8 @@ async function main() {
 main().catch(console.error);
 ```
 
+构造 `dbusServer` 时不传 `name`，就只导出对象、不申请总线名；对象挂在当前连接的唯一名（`io.getUniqueName()`）下。系统总线不允许普通用户占用总线名，polkit、NetworkManager secret agent 这类服务用这个模式。
+
 
 ## API 参考文档
 

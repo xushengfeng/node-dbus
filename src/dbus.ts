@@ -22,6 +22,7 @@ export class dbusIO {
 	private buffer: Uint8Array = new Uint8Array(0);
 	private messageHandlers: Set<(msg: dbusMessage) => void> = new Set();
 	private isConnected = false;
+	private uniqueName: string | undefined;
 
 	/**
 	 * 创建 D-Bus I/O 管理器
@@ -48,7 +49,17 @@ export class dbusIO {
 		helloMsg.setPath("/org/freedesktop/DBus");
 		helloMsg.setInterface("org.freedesktop.DBus");
 		helloMsg.setMember("Hello");
-		await this.call(helloMsg);
+		const reply = await this.call(helloMsg);
+		const [name] = reply.getBody();
+		if (typeof name === "string") this.uniqueName = name;
+	}
+
+	/**
+	 * 获取总线分配的唯一连接名（`:1.x`），未连接时返回 undefined。
+	 * 不申请总线名的服务端可以让客户端直接调用这个唯一名。
+	 */
+	getUniqueName(): string | undefined {
+		return this.uniqueName;
 	}
 
 	/**

@@ -124,6 +124,33 @@ describe("D-Bus Server and Client Integration", () => {
 		}
 	});
 
+	it("should serve methods without owning a bus name", async () => {
+		const noNameSocket = new mus.USocket();
+		await new Promise<void>((resolve, reject) => {
+			noNameSocket.connect(SOCKET_PATH, () => resolve());
+			noNameSocket.on("error", reject);
+		});
+		const noNameIO = new dbusIO({ socket: noNameSocket });
+		await noNameIO.connect();
+		const noNameServer = new dbusServer(noNameIO);
+		await noNameServer.init();
+		noNameServer.addObject("/com/example/NoName", "com.example.NoName", {
+			Echo: (text: string) => serverReturn("s", text),
+		});
+
+		const uniqueName = noNameIO.getUniqueName();
+		expect(uniqueName).toBeTruthy();
+
+		const client = new dbusClient({ io: clientIO });
+		const service = await client.getService(uniqueName!);
+		const obj = await service.getObject("/com/example/NoName");
+		const iface = await obj.getInterface("com.example.NoName");
+		const [echo] = await iface.call("Echo", "s", "no-name").as<"s">();
+		expect(echo).toBe("no-name");
+
+		noNameSocket.destroy();
+	});
+
 	it("should emit and receive signals", async () => {
 		const client = new dbusClient({ io: clientIO });
 		const service = await client.getService("com.example.TestServer");

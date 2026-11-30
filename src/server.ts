@@ -32,7 +32,7 @@ export function serverReturn<T extends string>(
 /** D-Bus 服务端，用于注册和处理 D-Bus 方法调用 */
 export class dbusServer {
 	private io: dbusIO;
-	private name: string;
+	private name: string | undefined;
 	private iface: dbusInterface | null = null;
 	private handlers: Map<string, Map<string, Map<string, ServerMethodHandler>>> =
 		new Map();
@@ -40,23 +40,28 @@ export class dbusServer {
 	/**
 	 * 创建 D-Bus 服务端
 	 * @param io - D-Bus I/O 管理器
-	 * @param name - 服务总线名
+	 * @param name - 服务总线名；不传则只导出对象，不申请任何总线名
+	 *
+	 * 系统总线上的认证 agent（polkit、NetworkManager 等）不需要、也不允许
+	 * 申请总线名：对方用调用者的唯一名（`dbusIO.getUniqueName()`）回调。
 	 */
-	constructor(io: dbusIO, name: string) {
+	constructor(io: dbusIO, name?: string) {
 		this.io = io;
 		this.name = name;
 	}
 
 	/**
 	 * 初始化服务端
-	 * 注册总线名并开始监听方法调用
+	 * 有总线名时申请注册，然后开始监听方法调用
 	 */
 	async init(): Promise<void> {
-		const client = new dbusClient({ io: this.io });
-		const service = await client.getService("org.freedesktop.DBus");
-		const obj = await service.getObject("/org/freedesktop/DBus");
-		this.iface = await obj.getInterface("org.freedesktop.DBus");
-		await this.iface.call("RequestName", "su", this.name, 0).await();
+		if (this.name) {
+			const client = new dbusClient({ io: this.io });
+			const service = await client.getService("org.freedesktop.DBus");
+			const obj = await service.getObject("/org/freedesktop/DBus");
+			this.iface = await obj.getInterface("org.freedesktop.DBus");
+			await this.iface.call("RequestName", "su", this.name, 0).await();
+		}
 
 		this.io.addMessageHandler(this.handleMessage.bind(this));
 	}
