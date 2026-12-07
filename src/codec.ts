@@ -369,29 +369,27 @@ export class Codec {
 				if (signature.startsWith("a")) {
 					const elemSig = signature.substring(1);
 					const arr = value as unknown[];
-					const arrayCodec = new Codec(this.endian);
-					// 数组使用独立编码器拼接，fd 必须共享同一个列表，
-					// 否则数组里的 h 会得到只属于该数组的下标。
-					arrayCodec.fdList = this.fdList;
+
+					// 数组：UINT32 长度（不含长度后的对齐填充）+ 元素区。
+					// 元素必须基于消息的绝对偏移对齐，所以直接写入当前编码器；
+					// 用从 0 开始的独立编码器会让嵌套数组算错填充（如 aa{sv}）。
+					const lengthOffset = this.offset + align(this.offset, 4);
+					this.writeUint32(0);
+					const arrayPadding = align(this.offset, getAlignment(elemSig));
+					this.ensureCapacity(arrayPadding);
+					this.offset += arrayPadding;
+					const arrayStart = this.offset;
 
 					for (const elem of arr) {
-						arrayCodec.offset += align(
-							arrayCodec.offset,
-							getAlignment(elemSig),
-						);
-						arrayCodec.writeValue(elem, elemSig);
+						this.writeValue(elem, elemSig);
 					}
 
-					const arrayData = arrayCodec.toUint8Array();
-					this.writeUint32(arrayData.length);
-
-					this.offset += align(this.offset, getAlignment(elemSig));
-
-					this.ensureCapacity(arrayData.length);
-					new Uint8Array(this.buffer, this.offset, arrayData.length).set(
-						arrayData,
-					);
-					this.offset += arrayData.length;
+					const arrayLength = this.offset - arrayStart;
+					if (this.endian === Endian.Little) {
+						this.view.setUint32(lengthOffset, arrayLength, true);
+					} else {
+						this.view.setUint32(lengthOffset, arrayLength, false);
+					}
 					break;
 				} else if (signature.startsWith("(") && signature.endsWith(")")) {
 					this.offset += align(this.offset, 8);

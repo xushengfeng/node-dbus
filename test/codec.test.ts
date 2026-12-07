@@ -173,6 +173,20 @@ describe("Codec", () => {
 		expect(decoder.readValue("ah")).toEqual([30, 31]);
 	});
 
+	it("should align nested arrays relative to the whole message", () => {
+		c("aa{sv}", [
+			[
+				["key1", { signature: "s", value: ["value1"] }],
+				["key2", { signature: "i", value: [100] }],
+			],
+			[["keyA", { signature: "s", value: ["valueA"] }]],
+		]);
+		c("aax", [
+			[1n, 2n, 3n],
+			[4n, 5n],
+		]);
+	});
+
 	it("some", () => {
 		c("s", "hello");
 		c("i", 42);

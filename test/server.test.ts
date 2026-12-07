@@ -98,6 +98,15 @@ describe("D-Bus Server and Client Integration", () => {
 					["key1", dbusVariant<"s">("s", "value1")],
 				]);
 			},
+			ReturnArrayOfDict: () => {
+				return serverReturn<"aa{sv}">("aa{sv}", [
+					[
+						["key1", dbusVariant<"s">("s", "value1")],
+						["key2", dbusVariant<"i">("i", 100)],
+					],
+					[["keyA", dbusVariant<"s">("s", "valueA")]],
+				]);
+			},
 		});
 
 		const client = new dbusClient({ io: clientIO });
@@ -115,6 +124,18 @@ describe("D-Bus Server and Client Integration", () => {
 					value: ["value1"],
 				},
 			],
+		]);
+
+		// Test ReturnArrayOfDict (aa{sv})
+		const [arrayOfDictRes] = await iface
+			.call("ReturnArrayOfDict")
+			.as<"aa{sv}">();
+		expect(arrayOfDictRes).toEqual([
+			[
+				["key1", { signature: "s", value: ["value1"] }],
+				["key2", { signature: "i", value: [100] }],
+			],
+			[["keyA", { signature: "s", value: ["valueA"] }]],
 		]);
 
 		// Test Echo
