@@ -3,6 +3,7 @@ import {
 	Codec,
 	Decoder,
 	dbusMessage,
+	dbusVariant,
 	Endian,
 	MessageType,
 	splitSignature,
@@ -138,6 +139,38 @@ describe("Codec", () => {
 		cBigEndian("s", "hello".repeat(100));
 		cBigEndian("o", "/org/freedesktop/DBus");
 		cBigEndian("g", "com.example.Interface");
+	});
+
+	it("should write and read unix fd", () => {
+		const codec = new Codec();
+		codec.writeValue(10, "h");
+		codec.writeValue(20, "h");
+		codec.writeValue(10, "h");
+		expect(codec.unixFds).toEqual([10, 20]);
+
+		const decoder = new Decoder(
+			codec.toUint8Array(),
+			Endian.Little,
+			codec.unixFds,
+		);
+		expect(decoder.readValue("h")).toBe(10);
+		expect(decoder.readValue("h")).toBe(20);
+		expect(decoder.readValue("h")).toBe(10);
+	});
+
+	it("should collect unix fds inside arrays", () => {
+		const codec = new Codec();
+		codec.writeValue(29, "h");
+		codec.writeValue([30, 31], "ah");
+		expect(codec.unixFds).toEqual([29, 30, 31]);
+
+		const decoder = new Decoder(
+			codec.toUint8Array(),
+			Endian.Little,
+			codec.unixFds,
+		);
+		expect(decoder.readValue("h")).toBe(29);
+		expect(decoder.readValue("ah")).toEqual([30, 31]);
 	});
 
 	it("some", () => {
@@ -324,6 +357,51 @@ describe("dbusMessage", () => {
 		const decoded = dbusMessage.decode(encoded).message;
 
 		expect(decoded.getBody()).toEqual([true]);
+	});
+
+	it("should encode and decode message with unix fds", () => {
+		const msg = new dbusMessage();
+		msg.setSerial(6);
+		msg.setPath("/test/path");
+		msg.setSignature("hsh");
+		msg.setBody([10, "hello", 20]);
+
+		const { data, fds } = msg.encodeWithFds();
+		expect(fds).toEqual([10, 20]);
+		expect(msg.getUnixFds()).toBe(2);
+		expect(() => msg.encode()).toThrow(/UNIX_FD/);
+
+		const decoded = dbusMessage.decode(data, fds).message;
+		expect(decoded.getBody()).toEqual([10, "hello", 20]);
+		expect(decoded.getUnixFds()).toBe(2);
+	});
+
+	it("should encode unix fds inside variants and arrays", () => {
+		const msg = new dbusMessage();
+		msg.setSerial(8);
+		msg.setSignature("vah");
+		msg.setBody([dbusVariant<"h">("h", 40), [41, 42]]);
+
+		const { data, fds } = msg.encodeWithFds();
+		expect(fds).toEqual([40, 41, 42]);
+		expect(msg.getUnixFds()).toBe(3);
+
+		const decoded = dbusMessage.decode(data, fds).message;
+		expect(decoded.getBody()).toEqual([
+			{ signature: "h", value: [40] },
+			[41, 42],
+		]);
+	});
+
+	it("should drop UNIX_FDS header when no fds are present", () => {
+		const msg = new dbusMessage();
+		msg.setSerial(7);
+		msg.setSignature("s");
+		msg.setBody(["hello"]);
+		msg.setUnixFds(3);
+
+		msg.encode();
+		expect(msg.getUnixFds()).toBeUndefined();
 	});
 
 	it("should encode and decode message with multiple args", () => {

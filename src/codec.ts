@@ -88,6 +88,7 @@ export function getAlignment(sig: string): number {
 		case "b":
 		case "i":
 		case "u":
+		case "h":
 		case "s":
 		case "o":
 			return 4;
@@ -109,6 +110,7 @@ export class Codec {
 	private view: DataView;
 	private offset: number;
 	private endian: Endian;
+	private fdList: number[] = [];
 
 	/**
 	 * 创建编码器
@@ -120,6 +122,14 @@ export class Codec {
 		this.view = new DataView(this.buffer);
 		this.offset = 0;
 		this.endian = endian;
+	}
+
+	/**
+	 * 编码过程中按 body 中 `h` 类型的出现顺序收集到的文件描述符。
+	 * 这些描述符需要随消息通过 SCM_RIGHTS 一起发送。
+	 */
+	get unixFds(): number[] {
+		return this.fdList;
 	}
 
 	/** 获取已编码的数据 */
@@ -204,6 +214,22 @@ export class Codec {
 			this.view.setUint32(this.offset, value, false);
 		}
 		this.offset += 4;
+	}
+
+	/**
+	 * 写入 Unix 文件描述符（`h` 类型，wire format 与 UINT32 相同）
+	 *
+	 * 消息体中保存的是描述符在 `UNIX_FDS` 头字段数组中的下标，真正的描述符
+	 * 通过 SCM_RIGHTS 随消息一起发送。
+	 * @param fd - 要发送的文件描述符
+	 */
+	writeUnixFd(fd: number): void {
+		let index = this.fdList.indexOf(fd);
+		if (index === -1) {
+			index = this.fdList.length;
+			this.fdList.push(fd);
+		}
+		this.writeUint32(index);
 	}
 
 	/** 写入有符号64位整数 */
@@ -309,6 +335,9 @@ export class Codec {
 			case "u":
 				this.writeUint32(value as number);
 				break;
+			case "h":
+				this.writeUnixFd(value as number);
+				break;
 			case "x":
 				this.writeInt64(BigInt(value as number));
 				break;
@@ -341,6 +370,9 @@ export class Codec {
 					const elemSig = signature.substring(1);
 					const arr = value as unknown[];
 					const arrayCodec = new Codec(this.endian);
+					// 数组使用独立编码器拼接，fd 必须共享同一个列表，
+					// 否则数组里的 h 会得到只属于该数组的下标。
+					arrayCodec.fdList = this.fdList;
 
 					for (const elem of arr) {
 						arrayCodec.offset += align(
@@ -397,16 +429,23 @@ export class Decoder {
 	view: DataView;
 	offset: number;
 	private endian: Endian;
+	private fds: number[];
 
 	/**
 	 * 创建解码器
 	 * @param data - 要解码的字节数据
 	 * @param endian - 字节序，默认小端
+	 * @param fds - 随消息接收到的文件描述符，用于解析 `h` 类型的下标
 	 */
-	constructor(data: Uint8Array, endian: Endian = Endian.Little) {
+	constructor(
+		data: Uint8Array,
+		endian: Endian = Endian.Little,
+		fds: number[] = [],
+	) {
 		this.view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 		this.offset = 0;
 		this.endian = endian;
+		this.fds = fds;
 	}
 
 	/** 当前读取位置 */
@@ -468,6 +507,17 @@ export class Decoder {
 				: this.view.getUint32(this.offset, false);
 		this.offset += 4;
 		return value;
+	}
+
+	/**
+	 * 读取 Unix 文件描述符（`h` 类型）
+	 *
+	 * 读取的是 `UNIX_FDS` 数组中的下标，通过构造时传入的 `fds` 解析为实际描述符。
+	 * 没有对应描述符时返回原始下标。
+	 */
+	readUnixFd(): number {
+		const index = this.readUint32();
+		return this.fds[index] ?? index;
 	}
 
 	/** 读取有符号64位整数 */
@@ -569,6 +619,8 @@ export class Decoder {
 				return this.readInt32() as DBusType<"i"> as DBusType<T>;
 			case "u":
 				return this.readUint32() as DBusType<"u"> as DBusType<T>;
+			case "h":
+				return this.readUnixFd() as DBusType<"h"> as DBusType<T>;
 			case "x":
 				return this.readInt64() as DBusType<"x"> as DBusType<T>;
 			case "t":

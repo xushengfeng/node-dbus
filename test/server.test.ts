@@ -10,6 +10,8 @@ import { dbusIO } from "../src/dbus";
 import { dbusVariant } from "../src";
 
 const SOCKET_PATH = path.join(__dirname, "test-server-bus.sock");
+const FD_FILE = path.join(__dirname, "test-server-fd.txt");
+const FD_CONTENT = "hello from fd";
 
 describe("D-Bus Server and Client Integration", () => {
 	let clientSocket: USocket;
@@ -18,11 +20,13 @@ describe("D-Bus Server and Client Integration", () => {
 	let serverIO: dbusIO;
 	let daemon: ChildProcess;
 	let server: dbusServer;
+	const openedFds: number[] = [];
 
 	beforeAll(async () => {
 		if (fs.existsSync(SOCKET_PATH)) {
 			fs.unlinkSync(SOCKET_PATH);
 		}
+		fs.writeFileSync(FD_FILE, FD_CONTENT);
 
 		daemon = spawn("dbus-daemon", [
 			"--session",
@@ -63,9 +67,19 @@ describe("D-Bus Server and Client Integration", () => {
 		clientSocket?.destroy();
 		serverSocket?.destroy();
 		daemon?.kill();
+		for (const fd of openedFds) {
+			try {
+				fs.closeSync(fd);
+			} catch {}
+		}
 		try {
 			if (fs.existsSync(SOCKET_PATH)) {
 				fs.unlinkSync(SOCKET_PATH);
+			}
+		} catch (e) {}
+		try {
+			if (fs.existsSync(FD_FILE)) {
+				fs.unlinkSync(FD_FILE);
 			}
 		} catch (e) {}
 	});
@@ -149,6 +163,44 @@ describe("D-Bus Server and Client Integration", () => {
 		expect(echo).toBe("no-name");
 
 		noNameSocket.destroy();
+	});
+
+	it("should pass unix fds in both directions", async () => {
+		server.addObject("/com/example/FdObject", "com.example.FdInterface", {
+			ReadFd: (fd: number) => {
+				const buffer = Buffer.alloc(64);
+				const length = fs.readSync(fd, buffer, 0, buffer.length, 0);
+				fs.closeSync(fd);
+				return serverReturn("s", buffer.subarray(0, length).toString());
+			},
+			OpenFd: () => {
+				const fd = fs.openSync(FD_FILE, "r");
+				openedFds.push(fd);
+				return serverReturn("h", fd);
+			},
+		});
+
+		const client = new dbusClient({ io: clientIO });
+		const service = await client.getService("com.example.TestServer");
+		const obj = await service.getObject("/com/example/FdObject");
+		const iface = await obj.getInterface("com.example.FdInterface");
+
+		const clientFd = fs.openSync(FD_FILE, "r");
+		try {
+			const [content] = await iface.call("ReadFd", "h", clientFd).as<"s">();
+			expect(content).toBe(FD_CONTENT);
+		} finally {
+			fs.closeSync(clientFd);
+		}
+
+		const [receivedFd] = await iface.call("OpenFd").as<"h">();
+		try {
+			const buffer = Buffer.alloc(64);
+			const length = fs.readSync(receivedFd, buffer, 0, buffer.length, 0);
+			expect(buffer.subarray(0, length).toString()).toBe(FD_CONTENT);
+		} finally {
+			fs.closeSync(receivedFd);
+		}
 	});
 
 	it("should emit and receive signals", async () => {

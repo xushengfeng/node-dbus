@@ -73,6 +73,7 @@ D-Bus 方法调用的参数和返回值**普遍是列表（元组）形式**，�
 | `s` | `string` | STRING |
 | `o` | `string` | OBJECT_PATH |
 | `g` | `string` | SIGNATURE |
+| `h` | `number` | UNIX_FD（实际文件描述符） |
 | `v` | `DbusVar<T>` | VARIANT |
 | `a{KV}` | `DbusDict<K,V>` | DICT |
 | `aT` | `Array<T>` | ARRAY |
@@ -172,6 +173,37 @@ callback(
   invalidatedProperties,
 );
 ```
+
+### Unix 文件描述符（h）
+
+`h` 在 TypeScript 层直接使用实际的文件描述符数字。编码时消息会自动按出现顺序收集描述符，在 body 中写入数组下标，并同步 `UNIX_FDS` 头字段；解码时用 socket 通过 SCM_RIGHTS 收到的描述符还原成实际 fd。
+
+文件描述符只能通过 `myde-unix-socket` 的 `USocket` 收发，`net.Socket` 不支持。认证阶段会自动进行 `NEGOTIATE_UNIX_FD` 协商。
+
+```ts
+// 客户端发送 fd
+const fd = fs.openSync("/tmp/file.txt", "r");
+try {
+  const [content] = await iface.call("ReadFd", "h", fd).as<"s">();
+} finally {
+  fs.closeSync(fd);
+}
+
+// 服务端接收并返回 fd
+server.addObject("/com/example/Fd", "com.example.Fd", {
+  ReadFd: (fd: number) => {
+    // fd 归服务端所有，处理完要关闭
+    const data = fs.readFileSync(fd).toString();
+    fs.closeSync(fd);
+    return serverReturn("s", data);
+  },
+  OpenFd: () => serverReturn("h", fs.openSync("/tmp/file.txt", "r")),
+});
+```
+
+- 发送不会关闭 fd，发送方仍需要自己 `fs.closeSync`。
+- 接收方拿到的是新的 fd，用完必须 `fs.closeSync`。
+- 消息体包含 `h` 时不能调用 `dbusMessage.encode()`，要用 `encodeWithFds()` 同时取得需要发送的描述符数组。
 
 ### 其他要点
 

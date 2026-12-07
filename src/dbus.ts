@@ -20,6 +20,8 @@ export class dbusIO {
 		{ resolve: (msg: dbusMessage) => void; reject: (err: Error) => void }
 	> = new Map();
 	private buffer: Uint8Array = new Uint8Array(0);
+	/** 已随数据到达、尚未归属到消息的文件描述符队列 */
+	private pendingFds: number[] = [];
 	private messageHandlers: Set<(msg: dbusMessage) => void> = new Set();
 	private isConnected = false;
 	private uniqueName: string | undefined;
@@ -82,8 +84,33 @@ export class dbusIO {
 		return ++this.serial;
 	}
 
+	/** 当前 socket 是否支持通过 SCM_RIGHTS 发送文件描述符 */
+	private supportsUnixFds(): boolean {
+		return (this.socket as any)?._writableState?.objectMode === true;
+	}
+
+	/** 编码并发送消息，消息中包含 UNIX_FD 时一并发送描述符 */
+	private writeMessage(message: dbusMessage): void {
+		const { data, fds } = message.encodeWithFds();
+		const buffer = Buffer.from(data);
+		if (fds.length === 0) {
+			this.socket.write(buffer);
+			return;
+		}
+		if (!this.supportsUnixFds()) {
+			throw new Error(
+				"当前 socket 不支持 SCM_RIGHTS 文件描述符传递，请使用 myde-unix-socket 的 USocket",
+			);
+		}
+		(this.socket as any).write({ data: buffer, fds });
+	}
+
 	private setupReadHandler(): void {
-		this.socket.on("data", (data) => {
+		// USocket 的 data 事件会在第二个参数给出随该段数据到达的 fd；net.Socket 没有
+		(this.socket as any).on("data", (data: Buffer, fds?: number[]) => {
+			if (fds && fds.length > 0) {
+				this.pendingFds.push(...fds);
+			}
 			const newData = new Uint8Array(data);
 			const combined = new Uint8Array(this.buffer.length + newData.length);
 			combined.set(this.buffer);
@@ -97,7 +124,11 @@ export class dbusIO {
 		while (this.buffer.length >= 16) {
 			// 尝试解码，如果失败则等待更多数据
 			try {
-				const result = dbusMessage.decode(this.buffer);
+				const result = dbusMessage.decode(this.buffer, this.pendingFds);
+				const fdCount = result.message.getUnixFds() ?? 0;
+				if (fdCount > 0) {
+					this.pendingFds.splice(0, fdCount);
+				}
 				this.handleMessage(result.message);
 
 				// 解码成功，移除消耗的字节
@@ -148,8 +179,13 @@ export class dbusIO {
 		return new Promise((resolve, reject) => {
 			this.pendingCalls.set(serial, { resolve, reject });
 
-			const data = message.encode();
-			this.socket.write(Buffer.from(data));
+			try {
+				this.writeMessage(message);
+			} catch (e) {
+				this.pendingCalls.delete(serial);
+				reject(e);
+				return;
+			}
 
 			setTimeout(() => {
 				if (this.pendingCalls.has(serial)) {
@@ -173,8 +209,7 @@ export class dbusIO {
 		if (!message.getSerial()) {
 			message.setSerial(this.nextSerial());
 		}
-		const data = message.encode();
-		this.socket.write(Buffer.from(data));
+		this.writeMessage(message);
 	}
 
 	/**

@@ -142,18 +142,41 @@ export class dbusMessage {
 		}
 	}
 
-	/** 将消息编码为字节数组 */
+	/**
+	 * 将消息编码为字节数组
+	 *
+	 * 消息体包含 `h` 类型时会抛出错误，因为文件描述符无法通过字节数组传递，
+	 * 请改用 {@link encodeWithFds} 并通过 SCM_RIGHTS 发送。
+	 */
 	encode(): Uint8Array {
+		const encoded = encodeMessage(this.message);
+		if (encoded.fds.length > 0) {
+			throw new Error(
+				"消息包含 UNIX_FD，无法只通过字节数组发送；请使用 encodeWithFds() 并通过支持 SCM_RIGHTS 的 socket 发送",
+			);
+		}
+		return encoded.data;
+	}
+
+	/**
+	 * 将消息编码为字节数组，同时返回需要通过 SCM_RIGHTS 发送的文件描述符
+	 * @returns 编码后的字节数据和文件描述符数组
+	 */
+	encodeWithFds(): { data: Uint8Array; fds: number[] } {
 		return encodeMessage(this.message);
 	}
 
 	/**
 	 * 从字节数组解码消息
 	 * @param data - 要解码的字节数据
+	 * @param fds - 随消息通过 SCM_RIGHTS 接收到的文件描述符
 	 * @returns 解码后的消息和消耗的字节数
 	 */
-	static decode(data: Uint8Array): { message: dbusMessage; consumed: number } {
-		const decoded = decodeMessage(data);
+	static decode(
+		data: Uint8Array,
+		fds: number[] = [],
+	): { message: dbusMessage; consumed: number } {
+		const decoded = decodeMessage(data, fds);
 		return {
 			message: new dbusMessage(decoded.message),
 			consumed: decoded.consumed,
@@ -186,7 +209,29 @@ function getSignatureForField(code: HeaderFieldCode): string {
 	}
 }
 
-function encodeMessage(message: Message): Uint8Array {
+/** 根据实际发送的描述符数量同步 UNIX_FDS 头字段 */
+function syncUnixFdsField(message: Message, count: number): void {
+	const index = message.header.fields.findIndex(
+		(f) => f.code === HeaderFieldCode.UnixFds,
+	);
+	if (count > 0) {
+		if (index === -1) {
+			message.header.fields.push({
+				code: HeaderFieldCode.UnixFds,
+				value: count,
+			});
+		} else {
+			message.header.fields[index].value = count;
+		}
+	} else if (index !== -1) {
+		message.header.fields.splice(index, 1);
+	}
+}
+
+function encodeMessage(message: Message): {
+	data: Uint8Array;
+	fds: number[];
+} {
 	const endian = message.header.endian;
 
 	const signature =
@@ -201,6 +246,8 @@ function encodeMessage(message: Message): Uint8Array {
 
 	const bodyPart = bodyCodec.toUint8Array();
 	const bodyLength = bodyPart.length;
+	const fds = bodyCodec.unixFds;
+	syncUnixFdsField(message, fds.length);
 
 	const codec = new Codec(endian);
 	codec.writeByte(endian);
@@ -251,14 +298,17 @@ function encodeMessage(message: Message): Uint8Array {
 	result.set(headerPart, 0);
 	result.set(bodyPart, headerPart.length);
 
-	return result;
+	return { data: result, fds };
 }
 
-function decodeMessage(data: Uint8Array): {
+function decodeMessage(
+	data: Uint8Array,
+	fds: number[] = [],
+): {
 	message: Message;
 	consumed: number;
 } {
-	const decoder = new Decoder(data);
+	const decoder = new Decoder(data, Endian.Little, fds);
 	const endian = decoder.readByte() as Endian;
 	const type = decoder.readByte() as MessageType;
 	const flags = decoder.readByte();

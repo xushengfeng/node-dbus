@@ -34,6 +34,8 @@ interface DBusBasicMap {
 	o: string;
 	/** SIGNATURE (g) - D-Bus 类型签名 */
 	g: string;
+	/** UNIX_FD (h) - Unix 文件描述符 */
+	h: number;
 }
 
 /** 解析 D-Bus 类型签名字符串，返回 [解析出的类型, 剩余签名] */

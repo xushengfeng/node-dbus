@@ -11,6 +11,7 @@
 - **完善的客户端 API**：轻松查找服务、调用方法、读写属性，以及监听总线信号。
 - **完善的服务端 API**：暴露并发布自己的 D-Bus 服务、对象、方法，也可以主动发送信号。
 - **强类型支持**：提供完整的 TypeScript 类型推断和约束。
+- **Unix 文件描述符**：支持 `h` 类型和 SCM_RIGHTS 传递（配合 `myde-unix-socket`）。
 
 ## 安装
 
@@ -18,7 +19,7 @@
 npm install myde-dbus
 ```
 
-_注意：本库支持两种 Unix Socket 实现方式：Node.js 原生 `net.Socket`（推荐）或 `myde-unix-socket`。_
+_注意：本库支持两种 Unix Socket 实现方式：Node.js 原生 `net.Socket` 或 `myde-unix-socket`。普通调用两者都可以；需要传递 Unix 文件描述符（`h`）时必须使用 `myde-unix-socket` 的 `USocket`。_
 
 ## 快速使用
 
@@ -61,7 +62,7 @@ main().catch(console.error);
 
 #### 使用 myde-unix-socket
 
-将提供fd传输特性，部分dbus协议可能需要
+支持 D-Bus 的 `h` 类型和 SCM_RIGHTS 文件描述符传递（`net.Socket` 不支持）。
 
 
 ```shell
